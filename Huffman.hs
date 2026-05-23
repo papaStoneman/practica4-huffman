@@ -1,302 +1,229 @@
--- ============================================================
--- Módulo: Huffman
--- Descripción: Implementación completa del algoritmo de Huffman
---   para compresión y descompresión de archivos.
---   Incluye: análisis de frecuencias, construcción del árbol,
---   generación de códigos, empaquetado de bits, serialización
---   del árbol y operaciones de fichero.
--- ============================================================
+
+--Este módulo se encarga de comprimir y descomprimir archivos con el algoritmo de Huffman.
+--Sigue este orden: bytes -> frecuencias -> árbol -> tabla de códigos -> bits -> bytes empaquetados -> archivo.
+
 module Huffman
-  ( HuffTree(..)
-  , CodeTable
-  , freq
-  , countFreqs
-  , buildTree
-  , generateCodes
-  , encodeBits
-  , decodeBits
-  , packBits
-  , unpackBits
-  , serializeTree
-  , deserializeTree
-  , compressFile
-  , decompressFile
-  , encodeWord32
-  , decodeWord32
+  ( ArbolHuff(..)
+  , TablaCodigos
+  , frecuencia
+  , contarFrecuencias
+  , construirArbol
+  , generarCodigos
+  , codificarBits
+  , decodificarBits
+  , empaquetarBits
+  , desempaquetarBits
+  , serializarArbol
+  , deserializarArbol
+  , comprimirArchivo
+  , descomprimirArchivo
+  , codificarWord32
+  , decodificarWord32
   ) where
 
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
-import           Data.Word       (Word8, Word32)
-import           Data.Bits       (shiftL, shiftR, (.|.), testBit)
-import           Data.List       (foldl')
+import Data.Word (Word8, Word32)
+import Data.Bits (shiftL, shiftR, (.|.), testBit)
+import Data.List (foldl')
 
--- ============================================================
--- Tipos de datos
--- ============================================================
+-- Estructura del árbol.
+data ArbolHuff = Hoja !Int !Word8 | Rama !Int ArbolHuff ArbolHuff deriving (Show, Eq, Read)
+type TablaCodigos = Map.Map Word8 [Bool]
 
--- | Árbol de Huffman
-data HuffTree
-  = Leaf   !Int !Word8           -- ^ Hoja: frecuencia y valor del byte
-  | Branch !Int HuffTree HuffTree -- ^ Rama: frecuencia, izquierda, derecha
-  deriving (Show, Eq, Read)
+frecuencia :: ArbolHuff -> Int
+frecuencia (Hoja f _) = f
+frecuencia (Rama f _ _) = f
 
--- | Tabla de códigos: mapea cada byte a su secuencia de bits
-type CodeTable = Map.Map Word8 [Bool]
+contarFrecuencias :: BS.ByteString -> Map.Map Word8 Int
+contarFrecuencias = BS.foldl' (\m b -> Map.insertWith (+) b 1 m) Map.empty
+--Si b no está lo añade y si b está suma 1
 
--- | Obtener la frecuencia de un nodo del árbol
-freq :: HuffTree -> Int
-freq (Leaf f _)     = f
-freq (Branch f _ _) = f
-
--- ============================================================
--- Análisis de frecuencias
--- ============================================================
-
--- | Contar la frecuencia de cada byte en un ByteString
-countFreqs :: BS.ByteString -> Map.Map Word8 Int
-countFreqs = BS.foldl' (\m b -> Map.insertWith (+) b 1 m) Map.empty
-
--- ============================================================
--- Construcción del árbol de Huffman
--- ============================================================
-
--- | Construir un árbol de Huffman a partir de un mapa de frecuencias.
---   Devuelve Nothing si el mapa está vacío.
---   Utiliza una lista ordenada como cola de prioridad: en cada paso
---   se extraen los dos nodos de menor frecuencia, se fusionan en un
---   nuevo nodo Branch y se reinsertan en orden.
-buildTree :: Map.Map Word8 Int -> Maybe HuffTree
-buildTree freqMap
-  | Map.null freqMap = Nothing
-  | otherwise        = Just $ build $ sortByFreq leaves
+--constructor del árbol
+construirArbol :: Map.Map Word8 Int -> Maybe ArbolHuff
+construirArbol mapaFrecuencias
+  | Map.null mapaFrecuencias = Nothing
+  | otherwise = Just $ construir $ ordenarPorFrecuencia hojas
   where
-    leaves      = map (\(b, f) -> Leaf f b) $ Map.toList freqMap
-    sortByFreq  = foldr (insertSorted cmpFreq) []
-    cmpFreq a b = compare (freq a) (freq b)
+    hojas = map (\(b, f) -> Hoja f b) $ Map.toList mapaFrecuencias
+    ordenarPorFrecuencia = foldr (insertarOrdenado compararFrecuencia) []
+    compararFrecuencia a b = compare (frecuencia a) (frecuencia b)
+    --Coge los dos más pequeños, los une y los vuelve a meter en la lista ordenadamente
+    construir [t] = t
+    construir (t1:t2:resto) = 
+      let fusionado = Rama (frecuencia t1 + frecuencia t2) t1 t2
+      in construir $ insertarOrdenado compararFrecuencia fusionado resto
+    construir [] = error "construirArbol: lista vacía (imposible)"
+-- base del algoritmo
+insertarOrdenado :: (a -> a -> Ordering) -> a -> [a] -> [a]
+insertarOrdenado _ x [] = [x]
+insertarOrdenado cmp x (y:ys)
+  | cmp x y /= GT = x : y : ys -- hay que poner GT para poder comparar x e y ya que no son numeros.
+  | otherwise = y : insertarOrdenado cmp x ys
 
-    build [t]          = t
-    build (t1:t2:rest) =
-      let merged = Branch (freq t1 + freq t2) t1 t2
-      in  build $ insertSorted cmpFreq merged rest
-    build []           = error "buildTree: lista vacía (imposible)"
-
--- | Insertar un elemento en una lista manteniendo el orden
-insertSorted :: (a -> a -> Ordering) -> a -> [a] -> [a]
-insertSorted _   x []     = [x]
-insertSorted cmp x (y:ys)
-  | cmp x y /= GT = x : y : ys
-  | otherwise      = y : insertSorted cmp x ys
-
--- ============================================================
--- Generación de la tabla de códigos
--- ============================================================
-
--- | Generar la tabla de códigos recorriendo el árbol.
---   Izquierda = False (0), Derecha = True (1).
---   Caso especial: si solo hay un byte, se le asigna el código [False].
-generateCodes :: HuffTree -> CodeTable
-generateCodes (Leaf _ b) = Map.singleton b [False]
-generateCodes tree       = go [] tree
+--generamos el codigo del arbol para poder traducirlo luego.
+generarCodigos :: ArbolHuff -> TablaCodigos
+generarCodigos (Hoja _ b) = Map.singleton b [False] --esto es por si tenemos un árbol con solo un tipo de hoja
+generarCodigos arbol = ir [] arbol
   where
-    go prefix (Leaf _ b)       = Map.singleton b (reverse prefix)
-    go prefix (Branch _ l r)   =
-      Map.union (go (False : prefix) l)
-                (go (True  : prefix) r)
+    ir prefijo (Hoja _ b) = Map.singleton b (reverse prefijo)
+    ir prefijo (Rama _ l r) = Map.union (ir (False : prefijo) l) (ir (True : prefijo) r) -- la izq es false (0) y la drecha es true (1).
 
--- ============================================================
--- Codificación y decodificación de bits
--- ============================================================
-
--- | Codificar un ByteString como secuencia de bits usando la tabla
-encodeBits :: CodeTable -> BS.ByteString -> [Bool]
-encodeBits codes = concatMap lookupCode . BS.unpack
+codificarBits :: TablaCodigos -> BS.ByteString -> [Bool]
+codificarBits codigos = concatMap buscarCodigo . BS.unpack
   where
-    lookupCode b = case Map.lookup b codes of
+    buscarCodigo b = case Map.lookup b codigos of
       Just bits -> bits
-      Nothing   -> error $ "encodeBits: byte sin código: " ++ show b
+      Nothing -> error $ "codificarBits: byte sin código: " ++ show b
 
--- | Decodificar una secuencia de bits usando el árbol de Huffman.
---   origSize indica cuántos bytes originales producir.
-decodeBits :: HuffTree -> Int -> [Bool] -> BS.ByteString
-decodeBits (Leaf _ b) origSize _    = BS.pack $ replicate origSize b
-decodeBits tree       origSize bits = BS.pack $ take origSize $ go tree bits
+--tamañoOriginal indica cuántos bytes originales producir.
+decodificarBits :: ArbolHuff -> Int -> [Bool] -> BS.ByteString
+decodificarBits (Hoja _ b) tamañoOriginal _ = BS.pack $ replicate tamañoOriginal b
+decodificarBits arbol tamañoOriginal bits = BS.pack $ take tamañoOriginal $ ir arbol bits
   where
-    go (Leaf _ b)       rest         = b : go tree rest
-    go _                []           = []
-    go (Branch _ l _)   (False:rest) = go l rest
-    go (Branch _ _ r)   (True :rest) = go r rest
+    ir (Hoja _ b) resto = b : ir arbol resto
+    ir _ [] = []
+    ir (Rama _ l _) (False:resto) = ir l resto
+    ir (Rama _ _ r) (True :resto) = ir r resto
 
--- ============================================================
--- Empaquetado y desempaquetado de bits
--- ============================================================
-
--- | Empaquetar una lista de bits en bytes.
---   Devuelve (número de bits de relleno, bytes empaquetados).
-packBits :: [Bool] -> (Int, BS.ByteString)
-packBits [] = (0, BS.empty)
-packBits bits =
-  let padding    = (8 - length bits `mod` 8) `mod` 8
-      paddedBits = bits ++ replicate padding False
-  in  (padding, BS.pack $ map bitsToWord8 $ chunksOf 8 paddedBits)
+--Empaqueta los bits en bytes para poder guardarlos.
+empaquetarBits :: [Bool] -> (Int, BS.ByteString)
+empaquetarBits [] = (0, BS.empty)
+empaquetarBits bits =
+  let relleno = (8 - length bits `mod` 8) `mod` 8 --relleno de 0 para que sea multiplo de 8
+      bitsConRelleno = bits ++ replicate relleno False
+  in (relleno, BS.pack $ map bitsAWord8 $ enTrozos 8 bitsConRelleno)
   where
-    bitsToWord8 :: [Bool] -> Word8
-    bitsToWord8 = foldl' (\acc b -> acc `shiftL` 1 .|. boolToW8 b) 0
+    bitsAWord8 :: [Bool] -> Word8
+    bitsAWord8 = foldl' (\acc b -> acc `shiftL` 1 .|. boolAW8 b) 0
 
-    boolToW8 True  = 1
-    boolToW8 False = 0
+    boolAW8 True = 1
+    boolAW8 False = 0
 
--- | Dividir una lista en trozos de tamaño n
-chunksOf :: Int -> [a] -> [[a]]
-chunksOf _ [] = []
-chunksOf n xs = let (chunk, rest) = splitAt n xs
-                in  chunk : chunksOf n rest
+--divide una lista en trozos iguales
+enTrozos :: Int -> [a] -> [[a]]
+enTrozos _ [] = []
+enTrozos n xs = let (trozo, resto) = splitAt n xs
+                in  trozo : enTrozos n resto
 
--- | Desempaquetar bytes a bits, eliminando los bits de relleno
-unpackBits :: Int -> BS.ByteString -> [Bool]
-unpackBits padding bs =
-  let allBits = concatMap word8ToBits $ BS.unpack bs
-  in  take (length allBits - padding) allBits
+--aquí hacemos lo contrario, desempaquetamos y quitamos el relleno.
+desempaquetarBits :: Int -> BS.ByteString -> [Bool]
+desempaquetarBits relleno bs =
+  let todosBits= concatMap word8ABits $ BS.unpack bs
+  in  take (length todosBits -relleno) todosBits
   where
-    word8ToBits :: Word8 -> [Bool]
-    word8ToBits w = map (testBit w) [7, 6 .. 0]
+    word8ABits :: Word8 -> [Bool]
+    word8ABits w = map (testBit w) [7, 6 .. 0]
 
--- ============================================================
--- Serialización del árbol de Huffman
--- ============================================================
+--Hacemos una copia del arbol en forma de bits para guardarla.
+serializarArbol :: ArbolHuff -> BS.ByteString
+serializarArbol (Hoja _ b) = BS.pack [0x00, b]
+serializarArbol (Rama _ l r) =
+  BS.concat [BS.singleton 0x01, serializarArbol l, serializarArbol r]
 
--- | Serializar el árbol a bytes.
---   Formato: Hoja  -> 0x00 ++ byte_valor
---            Rama  -> 0x01 ++ subárbol_izq ++ subárbol_der
-serializeTree :: HuffTree -> BS.ByteString
-serializeTree (Leaf _ b)       = BS.pack [0x00, b]
-serializeTree (Branch _ l r)   =
-  BS.concat [BS.singleton 0x01, serializeTree l, serializeTree r]
-
--- | Deserializar el árbol desde bytes.
---   Devuelve (árbol, bytes restantes).
-deserializeTree :: BS.ByteString -> (HuffTree, BS.ByteString)
-deserializeTree bs = case BS.uncons bs of
-  Nothing        -> error "deserializeTree: datos vacíos"
+--Hacemos lo contrario, desempaquetamos el arbol.
+deserializarArbol :: BS.ByteString -> (ArbolHuff, BS.ByteString)
+deserializarArbol bs = case BS.uncons bs of
+  Nothing -> error "deserializarArbol: datos vacíos"
   Just (0x00, r) -> case BS.uncons r of
-    Nothing       -> error "deserializeTree: falta valor de hoja"
-    Just (b, r')  -> (Leaf 0 b, r')
+    Nothing -> error "deserializarArbol: falta valor de hoja"
+    Just (b, r') -> (Hoja 0 b, r')
   Just (0x01, r) ->
-    let (left,  r')  = deserializeTree r
-        (right, r'') = deserializeTree r'
-    in  (Branch 0 left right, r'')
-  Just (tag, _)  -> error $ "deserializeTree: tag inválido: " ++ show tag
+    let (izq, r') = deserializarArbol r
+        (der, r'')  = deserializarArbol r'
+    in  (Rama 0 izq der, r'')
+  Just (etiqueta, _) -> error $ "deserializarArbol: etiqueta inválida: " ++ show etiqueta
 
--- ============================================================
--- Codificación/decodificación de Word32 (big-endian)
--- ============================================================
-
-encodeWord32 :: Word32 -> BS.ByteString
-encodeWord32 w = BS.pack
+-- convierte un nº de 32 bits en 4 bytes con big endian
+codificarWord32 :: Word32 -> BS.ByteString
+codificarWord32 w = BS.pack
   [ fromIntegral (w `shiftR` 24)
   , fromIntegral (w `shiftR` 16)
   , fromIntegral (w `shiftR` 8)
   , fromIntegral  w
   ]
 
-decodeWord32 :: BS.ByteString -> Word32
-decodeWord32 bs =
+decodificarWord32 :: BS.ByteString -> Word32
+decodificarWord32 bs =
   let [b0, b1, b2, b3] = map fromIntegral $ BS.unpack $ BS.take 4 bs
   in  (b0 `shiftL` 24) .|. (b1 `shiftL` 16) .|. (b2 `shiftL` 8) .|. b3
 
--- ============================================================
--- Compresión y descompresión de archivos
--- ============================================================
+--formato del archivo
+--Bytes 0-3: Número mágico "HUFF"
+--Bytes 4-7: Tamaño original (Word32, big-endian)
+--Byte 8: Número de bits de relleno
+--Bytes 9-12: Tamaño del árbol serializado (Word32)
+--Bytes 13..: Árbol serializado
+--Resto: Datos comprimidos
 
--- Formato del archivo .huff:
---   Bytes 0-3:   Número mágico "HUFF"
---   Bytes 4-7:   Tamaño original (Word32, big-endian)
---   Byte  8:     Número de bits de relleno
---   Bytes 9-12:  Tamaño del árbol serializado (Word32)
---   Bytes 13..:  Árbol serializado
---   Resto:       Datos comprimidos
+numeroMagico :: BS.ByteString
+numeroMagico = BS.pack [0x48, 0x55, 0x46, 0x46]  -- "HUFF"
 
-magicNumber :: BS.ByteString
-magicNumber = BS.pack [0x48, 0x55, 0x46, 0x46]  -- "HUFF"
-
--- | Comprimir un archivo y escribir el resultado.
---   Devuelve una cadena con estadísticas de la compresión.
-compressFile :: FilePath -> FilePath -> IO String
-compressFile inputPath outputPath = do
-  input <- BS.readFile inputPath
-  if BS.null input
+--Esta función parece muy compleja pero lo que hace es simplemente llamar a las anteriores.
+comprimirArchivo :: FilePath -> FilePath -> IO String
+comprimirArchivo rutaEntrada rutaSalida = do
+  entrada <- BS.readFile rutaEntrada
+  if BS.null entrada
     then do
-      -- Archivo vacío: solo cabecera
-      let header = BS.concat [magicNumber, encodeWord32 0, BS.singleton 0,
-                              encodeWord32 0]
-      BS.writeFile outputPath header
+      let cabecera = BS.concat [numeroMagico, codificarWord32 0, BS.singleton 0,
+                                codificarWord32 0]
+      BS.writeFile rutaSalida cabecera
       return "Archivo vacío comprimido (solo cabecera)."
     else do
-      let freqs    = countFreqs input
-          Just tree = buildTree freqs
-          codes    = generateCodes tree
-          bits     = encodeBits codes input
-          (pad, packed) = packBits bits
-          treeData = serializeTree tree
-          origSize = fromIntegral (BS.length input) :: Word32
-          treeSize = fromIntegral (BS.length treeData) :: Word32
-          header   = BS.concat
-            [ magicNumber
-            , encodeWord32 origSize
-            , BS.singleton (fromIntegral pad)
-            , encodeWord32 treeSize
+      let frecuencias = contarFrecuencias entrada
+          Just arbol = construirArbol frecuencias
+          codigos = generarCodigos arbol
+          bits = codificarBits codigos entrada
+          (relleno, empaquetado) = empaquetarBits bits
+          datosArbol = serializarArbol arbol
+          tamañoOriginal = fromIntegral (BS.length entrada) :: Word32
+          tamañoArbol = fromIntegral (BS.length datosArbol) :: Word32
+          cabecera = BS.concat
+            [ numeroMagico
+            , codificarWord32 tamañoOriginal
+            , BS.singleton (fromIntegral relleno)
+            , codificarWord32 tamañoArbol
             ]
-          output   = BS.concat [header, treeData, packed]
-      BS.writeFile outputPath output
-      let ratio = (1.0 - fromIntegral (BS.length output)
-                       / fromIntegral (BS.length input)) * 100 :: Double
+          salida = BS.concat [cabecera, datosArbol, empaquetado]
+      BS.writeFile rutaSalida salida
+      let tasa = (1.0 - fromIntegral (BS.length salida)
+                       / fromIntegral (BS.length entrada)) * 100 :: Double
       return $ unlines
-        [ "=== Compresión completada ==="
-        , "Archivo original:  " ++ inputPath
-        , "Archivo comprimido: " ++ outputPath
-        , "Tamaño original:   " ++ show (BS.length input) ++ " bytes"
-        , "Tamaño comprimido: " ++ show (BS.length output) ++ " bytes"
-        , "Ratio de compresión: " ++ showRatio ratio ++ "%"
-        , "Bytes únicos:      " ++ show (Map.size freqs)
+        [ "Compresion completada."
+        , "Original:   " ++ rutaEntrada ++ " (" ++ show (BS.length entrada) ++ " bytes)"
+        , "Comprimido: " ++ rutaSalida  ++ " (" ++ show (BS.length salida)  ++ " bytes)"
+        , "Ratio: " ++ show tasa ++ "%"
+        , "Bytes unicos: " ++ show (Map.size frecuencias)
         ]
 
 -- | Descomprimir un archivo .huff
-decompressFile :: FilePath -> FilePath -> IO String
-decompressFile inputPath outputPath = do
-  input <- BS.readFile inputPath
-  -- Verificar número mágico
-  let (magic, rest0) = BS.splitAt 4 input
-  if magic /= magicNumber
+descomprimirArchivo :: FilePath -> FilePath -> IO String
+descomprimirArchivo rutaEntrada rutaSalida = do
+  entrada <- BS.readFile rutaEntrada
+  let (numMagico, resto0) = BS.splitAt 4 entrada
+  if numMagico /= numeroMagico
     then return "Error: el archivo no tiene formato HUFF válido."
     else do
-      let origSize = decodeWord32 rest0
-          rest1    = BS.drop 4 rest0
-          padding  = fromIntegral (BS.head rest1) :: Int
-          rest2    = BS.drop 1 rest1
-          treeSize = decodeWord32 rest2
-          rest3    = BS.drop 4 rest2
-      if origSize == 0
+      let tamañoOriginal = decodificarWord32 resto0
+          resto1 = BS.drop 4 resto0
+          relleno = fromIntegral (BS.head resto1) :: Int
+          resto2 = BS.drop 1 resto1
+          tamañoArbol = decodificarWord32 resto2
+          resto3 = BS.drop 4 resto2
+      if tamañoOriginal == 0
         then do
-          BS.writeFile outputPath BS.empty
+          BS.writeFile rutaSalida BS.empty
           return "Archivo vacío descomprimido."
         else do
-          let (treeData, compData) = BS.splitAt (fromIntegral treeSize) rest3
-              (tree, _)  = deserializeTree treeData
-              bits       = unpackBits padding compData
-              original   = decodeBits tree (fromIntegral origSize) bits
-          BS.writeFile outputPath original
+          let (datosArbol, datosComprimidos) = BS.splitAt (fromIntegral tamañoArbol) resto3
+              (arbol, _) = deserializarArbol datosArbol
+              bits = desempaquetarBits relleno datosComprimidos
+              original = decodificarBits arbol (fromIntegral tamañoOriginal) bits
+          BS.writeFile rutaSalida original
+
           return $ unlines
-            [ "=== Descompresión completada ==="
-            , "Archivo comprimido: " ++ inputPath
-            , "Archivo restaurado: " ++ outputPath
-            , "Tamaño restaurado:  " ++ show (BS.length original) ++ " bytes"
+            [ "Descompresion completada."
+            , "Comprimido: " ++ rutaEntrada
+            , "Restaurado: " ++ rutaSalida ++ " (" ++ show (BS.length original) ++ " bytes)"
             ]
 
--- | Formatear ratio con 2 decimales
-showRatio :: Double -> String
-showRatio d =
-  let n = round (d * 100) :: Int
-      整数 = n `div` 100
-      frac = abs n `mod` 100
-      fracStr = (if frac < 10 then "0" else "") ++ show frac
-  in  show 整数 ++ "." ++ fracStr

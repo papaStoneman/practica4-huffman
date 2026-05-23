@@ -1,137 +1,98 @@
--- ============================================================
--- Módulo: RLE (Run-Length Encoding)
--- Descripción: Implementación del algoritmo de compresión
---   Run-Length Encoding, especialmente eficaz para archivos
---   con muchas repeticiones consecutivas del mismo byte.
--- ============================================================
+
+--El RLE es un algoritmo hecho especialmente para archivos con muchas repeticiones de bytes seguidos.
+--Funciona guardando el byte que se repite y el número de veces que se repite.
+--"AAAAAABBB" se convierte en "A6B3".
+
 module RLE
-  ( rleCompress
-  , rleDecompress
-  , rleCompressFile
-  , rleDecompressFile
+  ( rleComprimir
+  , rleDescomprimir
+  , rleComprimirArchivo
+  , rleDescomprimirArchivo
   ) where
 
 import qualified Data.ByteString as BS
-import           Data.Word       (Word8, Word32)
-import           Data.Bits       (shiftL, shiftR, (.|.))
+import Data.Word (Word8, Word32)
+import Data.Bits (shiftL, shiftR, (.|.))
 
--- ============================================================
 -- Formato de archivo .rle:
---   Bytes 0-2:   Número mágico "RLE"
---   Byte  3:     Versión (0x01)
---   Bytes 4-7:   Tamaño original (Word32, big-endian)
---   Bytes 8..:   Datos RLE (pares byte, count)
---
--- Formato de datos RLE:
---   Secuencia de pares (byte_valor, count) donde count es 1-255.
---   Repeticiones > 255 se codifican con múltiples pares.
--- ============================================================
+--   Bytes 0-2: Número mágico "RLE"
+--   Byte  3: Versión (0x01)
+--   Bytes 4-7: Tamaño original (Word32, big-endian)
+--   Bytes 8..: Datos RLE (pares byte, count)
 
 magicRLE :: BS.ByteString
 magicRLE = BS.pack [0x52, 0x4C, 0x45, 0x01]  -- "RLE" + versión 1
 
--- ============================================================
--- Codificación y decodificación
--- ============================================================
+--Simplemente encuentra las rachas de bytes iguales consecutivos
+encontrarRachas :: [Word8] -> [(Word8, Int)]
+encontrarRachas []= []
+encontrarRachas (x:xs) =
+  let (iguales, resto) = span (== x) xs--separa los que son iguales de los que son diferentes
+  in (x, length iguales + 1) : encontrarRachas resto
 
--- | Encontrar runs (secuencias de bytes iguales consecutivos)
-findRuns :: [Word8] -> [(Word8, Int)]
-findRuns []     = []
-findRuns (x:xs) =
-  let (same, rest) = span (== x) xs
-  in  (x, length same + 1) : findRuns rest
+--cuenta la cantidad de valores en la racha (max 255)
+codificarRacha :: Word8 -> Int -> [Word8]
+codificarRacha _ 0 = []
+codificarRacha b n
+  | n <= 255 =[b, fromIntegral n]
+  | otherwise = b : 255 : codificarRacha b (n - 255)
 
--- | Codificar un run como pares (byte, count) con count máximo 255
-encodeRun :: Word8 -> Int -> [Word8]
-encodeRun _ 0 = []
-encodeRun b n
-  | n <= 255  = [b, fromIntegral n]
-  | otherwise = b : 255 : encodeRun b (n - 255)
+rleComprimir :: BS.ByteString -> BS.ByteString
+rleComprimir bs
+  | BS.null bs= BS.empty
+  | otherwise = BS.pack $ concatMap (uncurry codificarRacha) $ encontrarRachas $ BS.unpack bs
 
--- | Comprimir un ByteString usando RLE
-rleCompress :: BS.ByteString -> BS.ByteString
-rleCompress bs
-  | BS.null bs = BS.empty
-  | otherwise  = BS.pack $ concatMap (uncurry encodeRun) $ findRuns $ BS.unpack bs
-
--- | Descomprimir un ByteString codificado con RLE
-rleDecompress :: BS.ByteString -> BS.ByteString
-rleDecompress bs = BS.pack $ go $ BS.unpack bs
+rleDescomprimir :: BS.ByteString -> BS.ByteString
+rleDescomprimir bs = BS.pack $ ir $ BS.unpack bs
   where
-    go []       = []
-    go [_]      = error "rleDecompress: datos RLE inválidos (número impar de bytes)"
-    go (b:n:rest) = replicate (fromIntegral n) b ++ go rest
+    ir [] =[]
+    ir [_] = error "rleDescomprimir: datos RLE inválidos (número impar de bytes)"
+    ir (b:n:resto) = replicate (fromIntegral n) b ++ ir resto
 
--- ============================================================
--- Word32 encoding (big-endian)
--- ============================================================
-
-encW32 :: Word32 -> BS.ByteString
-encW32 w = BS.pack
+--convierte word32 a bytes (big-endian)
+codW32 :: Word32 -> BS.ByteString
+codW32 w = BS.pack
   [ fromIntegral (w `shiftR` 24)
   , fromIntegral (w `shiftR` 16)
   , fromIntegral (w `shiftR` 8)
   , fromIntegral  w
   ]
 
-decW32 :: BS.ByteString -> Word32
-decW32 bs =
+decodW32 :: BS.ByteString -> Word32
+decodW32 bs =
   let [b0, b1, b2, b3] = map fromIntegral $ BS.unpack $ BS.take 4 bs
-  in  (b0 `shiftL` 24) .|. (b1 `shiftL` 16) .|. (b2 `shiftL` 8) .|. b3
+  in (b0 `shiftL` 24) .|. (b1 `shiftL` 16) .|. (b2 `shiftL` 8) .|. b3
 
--- ============================================================
--- Operaciones de archivo
--- ============================================================
-
--- | Comprimir un archivo usando RLE
-rleCompressFile :: FilePath -> FilePath -> IO String
-rleCompressFile inputPath outputPath = do
-  input <- BS.readFile inputPath
-  let compressed = rleCompress input
-      origSize   = fromIntegral (BS.length input) :: Word32
-      output     = BS.concat [magicRLE, encW32 origSize, compressed]
-  BS.writeFile outputPath output
-  let ratio = (1.0 - fromIntegral (BS.length output)
-                   / fromIntegral (max 1 (BS.length input))) * 100 :: Double
+--Orquestrador de comprimir el archivo, llama a todas las funciones anteriores
+rleComprimirArchivo :: FilePath -> FilePath -> IO String
+rleComprimirArchivo rutaEntrada rutaSalida = do
+  entrada <- BS.readFile rutaEntrada
+  let comprimido =rleComprimir entrada
+      tamañoOriginal= fromIntegral (BS.length entrada) :: Word32
+      salida = BS.concat [magicRLE, codW32 tamañoOriginal, comprimido]
+  BS.writeFile rutaSalida salida
+  let tasa = (1.0 - fromIntegral (BS.length salida) / fromIntegral (max 1 (BS.length entrada))) * 100 :: Double
   return $ unlines
-    [ "=== Compresión RLE completada ==="
-    , "Archivo original:  " ++ inputPath
-    , "Archivo comprimido: " ++ outputPath
-    , "Tamaño original:   " ++ show (BS.length input) ++ " bytes"
-    , "Tamaño comprimido: " ++ show (BS.length output) ++ " bytes"
-    , "Ratio de compresión: " ++ showR ratio ++ "%"
-    , ""
-    , "Nota: RLE es más eficaz con archivos que contienen"
-    , "muchas repeticiones consecutivas del mismo byte."
-    , if ratio < 0
-        then "⚠  El archivo se ha expandido. RLE no es adecuado para estos datos."
-        else "✓  Compresión exitosa."
+    [ "Compresion RLE completada."
+    , "Original:" ++ rutaEntrada ++ " (" ++ show (BS.length entrada) ++ " bytes)"
+    , "Comprimido: " ++ rutaSalida ++ " (" ++ show (BS.length salida) ++ " bytes)"
+    , "Ratio: " ++ show tasa ++ "%"
     ]
 
--- | Descomprimir un archivo .rle
-rleDecompressFile :: FilePath -> FilePath -> IO String
-rleDecompressFile inputPath outputPath = do
-  input <- BS.readFile inputPath
-  let (magic, rest0) = BS.splitAt 4 input
-  if magic /= magicRLE
+--Orquestrador de descomprimir el archivo, llama a todas las funciones anteriores
+rleDescomprimirArchivo :: FilePath -> FilePath -> IO String
+rleDescomprimirArchivo rutaEntrada rutaSalida = do
+  entrada <- BS.readFile rutaEntrada
+  let (numMagico, resto0) = BS.splitAt 4 entrada
+  if numMagico /= magicRLE
     then return "Error: el archivo no tiene formato RLE válido."
     else do
-      let origSize = decW32 rest0
-          rleData  = BS.drop 4 rest0
-          original = rleDecompress rleData
-      BS.writeFile outputPath $ BS.take (fromIntegral origSize) original
+      let tamañoOriginal = decodW32 resto0
+          datosRle= BS.drop 4 resto0
+          original = rleDescomprimir datosRle
+      BS.writeFile rutaSalida $ BS.take (fromIntegral tamañoOriginal) original
       return $ unlines
-        [ "=== Descompresión RLE completada ==="
-        , "Archivo comprimido: " ++ inputPath
-        , "Archivo restaurado: " ++ outputPath
-        , "Tamaño restaurado:  " ++ show origSize ++ " bytes"
+        [ "Descompresion RLE completada."
+        , "Comprimido: " ++ rutaEntrada
+        , "Restaurado: " ++ rutaSalida ++ " (" ++ show tamañoOriginal ++ " bytes)"
         ]
-
--- | Formatear ratio
-showR :: Double -> String
-showR d =
-  let n = round (d * 100) :: Int
-      i = n `div` 100
-      f = abs n `mod` 100
-      fs = (if f < 10 then "0" else "") ++ show f
-  in  show i ++ "." ++ fs
