@@ -27,13 +27,13 @@ mostrarByte w
   | otherwise = "0x" ++ byteHex w
   where c = chr (fromIntegral w)
 
---Hay que pasarlos también a hexadecimal.
+--Hay que pasarlos también de word8 a hexadecimal para que se puedan ver.
 byteHex :: Word8-> String
 byteHex w = [digitoHex (w `div` 16), digitoHex (w `mod` 16)]
   where
     digitoHex n
       | n < 10 = chr (fromIntegral n + 48)
-      | otherwise = chr (fromIntegral n + 55)
+      | otherwise = chr (fromIntegral n + 55)-- estos numeros son los offsets de la tabla ascii
 
 --Pasamos los bits a cadena con 0 y 1.
 bitsACadena :: [Bool] -> String
@@ -115,3 +115,4 @@ imprimirTablaCodigos codigos = do
 --Esto es para alinear el árbol.
 rellenarDerecha :: Int -> String -> String
 rellenarDerecha n s = s ++ replicate (max 0 (n - length s)) ' '
+--max 0 es para evitar números negativos.

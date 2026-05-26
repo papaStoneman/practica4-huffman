@@ -18,7 +18,7 @@ import RLE
 
 main :: IO ()
 main = do
-  hSetEncoding stdout utf8
+  hSetEncoding stdout utf8-- esto es porque en windows no se ven bien los caracteres especiales.
   hSetEncoding stderr utf8
 
   argumentos <- getArgs
@@ -50,12 +50,13 @@ analizarArchivo ruta = do
           imprimirArbol arbol codigos
 
           let bitsOriginales = BS.length entrada * 8
-          --Sumamos la frecuencia por la longitud del codigo que tiene cada byte
+          --Sumamos la frecuencia por la longitud del codigo que tiene cada byte para más o menos calcular cuanto ocuparía.
               bitsComprimidos = sum [ f * length c
                                     | (b, c) <- Map.toList codigos
                                     , let f = frecuencias Map.! b
                                     ]
           --calculamos el tamaño en bits del arbol
+          --esto lo hacemos para saber más o menos cuanto va a ocupar todo.
               costeArbol = BS.length (serializarArbol arbol) * 8
               totalComprimido = bitsComprimidos + costeArbol + 13 * 8
               ahorro = (1.0 - fromIntegral totalComprimido
@@ -80,7 +81,7 @@ ejecutarDemo = do
   putStrLn $ "Texto de ejemplo: \"" ++ texto ++ "\""
   putStrLn $ "Longitud: " ++ show (length texto) ++ " caracteres"
   putStrLn ""
-
+-- pasamos los chars a números y luego los pasamos a word8
   let bytes = BS.pack $ map (fromIntegral . ord) texto
       frecuencias = contarFrecuencias bytes
 
